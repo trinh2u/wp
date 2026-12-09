@@ -1,55 +1,41 @@
-#!/bin/bash
-# Giam sat "wp core verify-checksums" cho moi site WordPress, bao Telegram khi phat hien
-# file la / sai checksum trong core WP. Day chinh la cach da tung bat duoc mot loat webshell
-# that giau trong core WordPress cua nhieu site tren cung server.
+#!/usr/bin/env bash
+# Giam sat "wp core verify-checksums" cho moi site WordPress, bao Telegram khi phat hien file la / sai
+# checksum trong core WP (cach da tung bat duoc webshell giau trong core cua nhieu site).
 #
-# LUU Y: exit code cua "wp core verify-checksums" VAN LA 0 du co Warning (da kiem tra tay) ->
-# khong duoc dua vao exit code, phai parse dong bat dau bang "Warning:".
+# v2 (12/2026):
+# - Tim site bang wp-config.php nhu install.sh (truoc day chi nhin /home/<x>/wp-config.php nen tren
+#   CyberPanel /home/<domain>/public_html KHONG tim thay site nao).
+# - WP-CLI chay bang USER CUA SITE qua run-wp.sh (truoc day --allow-root: wp-cli.yml do ke tan cong dat
+#   trong webroot co the "require" PHP va chay bang root).
+# - Chi bao phat hien MOI; gui hong thi lan sau bao lai (wpsk_report).
+# LUU Y: exit code cua verify-checksums van la 0 khi co Warning -> parse dong "Warning:".
 set -u
 KIT_DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$KIT_DIR/wpsk-lib.sh"
 LOG=/var/log/wp-security-kit-checksum.log
-CFG=/etc/wp-security-kit/config.conf
-[ -f "$CFG" ] && . "$CFG"
-WP_CLI=${WP_CLI:-wp}
+exec 9>/run/wp-security-kit-checksum.lock; flock -n 9 || exit 0
 
-alert() {
-  local msg="$1"
-  echo "$(date '+%F %T') $msg" >> "$LOG"
-  if [ -n "${PFHD_TG_BOT_TOKEN:-}" ] && [ -n "${PFHD_TG_CHAT_ID:-}" ]; then
-    curl -s -m 15 -o /dev/null \
-      --data-urlencode "chat_id=$PFHD_TG_CHAT_ID" \
-      --data-urlencode "text=[wp-security-kit checksum] $msg" \
-      "https://api.telegram.org/bot${PFHD_TG_BOT_TOKEN}/sendMessage" || true
+findings=$(mktemp)
+while IFS= read -r site; do
+  out=$(timeout 120 "$KIT_DIR/run-wp.sh" "$site" core verify-checksums 2>&1)
+  rc=$?
+  # Security-relevant only: extra files in core ("should not exist") and modified core files
+  # ("doesn't verify"). Missing core files and version-skew noise of the bundled php-ai-client library
+  # (WordPress 7.x) are logged but not alerted.
+  printf '%s\n' "$out" | grep -E "^Warning: File doesn't exist|php-ai-client/" | sed "s|^|$(date '+%F %T') info $site: |" >> "$LOG"
+  warns=$(printf '%s\n' "$out" | grep -E "^Warning:" | grep -v -E "^Warning: File doesn't exist|php-ai-client/" \
+          | grep -v -E "should not exist: (.*/)?(\.user\.ini|php\.ini|error_log|robots\.txt|ads\.txt|google[a-f0-9]+\.html|wordfence-waf\.php|\.htaccess)$")
+  if [[ -n "$warns" ]]; then
+    printf '%s\n' "$warns" | while IFS= read -r w; do
+      printf '%s|%s\t%s: %s\n' "$site" "$w" "$site" "${w#Warning: }" >> "$findings"
+    done
+    echo "$(date '+%F %T') CANH BAO $site:" >> "$LOG"; printf '%s\n' "$warns" >> "$LOG"
+  elif (( rc != 0 )) || printf '%s\n' "$out" | grep -q "^Error:"; then
+    echo "$(date '+%F %T') LOI kiem tra $site (rc=$rc): $(printf '%s' "$out" | tail -1 | cut -c1-200)" >> "$LOG"
   fi
-}
+done < <(wpsk_list_sites)
 
-# Tim site WP giong cach sync-sites.sh dang dung (khong lien ket, tu quet lai)
-ROOTS=()
-for candidate in /www/wwwroot /home /var/www /srv/www /opt/www; do
-  [ -d "$candidate" ] && ROOTS+=("$candidate")
-done
-
-mapfile -t SITES < <(for root in "${ROOTS[@]}"; do
-  find "$root" -maxdepth 1 -type d -not -path "$root" 2>/dev/null
-done | sort -u)
-
-bad=0
-for site in "${SITES[@]}"; do
-  [ -f "$site/wp-config.php" ] || continue
-  name=$(basename "$site")
-  out=$(cd "$site" && "$WP_CLI" core verify-checksums --allow-root 2>&1)
-  warns=$(echo "$out" | grep "^Warning:")
-  if [ -n "$warns" ]; then
-    bad=$((bad+1))
-    n=$(echo "$warns" | wc -l)
-    # Cat gon de khong vuot gioi han tin nhan Telegram
-    short=$(echo "$warns" | head -15)
-    alert "SITE $name: $n canh bao checksum —
-$short"
-    echo "$(date '+%F %T') CANH BAO $name ($n dong):" >> "$LOG"
-    echo "$warns" >> "$LOG"
-  fi
-done
-
-[ "$bad" -eq 0 ] && echo "$(date '+%F %T') OK - tat ca site verify-checksums sach" >> "$LOG"
+wpsk_report checksum "file core WordPress la / sai checksum" < "$findings" 2>>"$LOG"
+[[ -s "$findings" ]] || echo "$(date '+%F %T') OK - tat ca site verify-checksums sach" >> "$LOG"
+rm -f "$findings"
 exit 0

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: PFHD Upload Guard
  * Description: Rejects executable uploads and alerts when PHP-like files appear in uploads.
- * Version: 1.1.0
+ * Version: 1.2.0
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -17,11 +17,11 @@ function pfhd_ug_alert( $message ) {
 	$host = $host ? $host : 'unknown-site';
 	$root = defined( 'ABSPATH' ) ? wp_normalize_path( ABSPATH ) : 'unknown-root';
 	$message = "Site: {$host}\nWebroot: {$root}\n{$message}";
-	if ( function_exists( 'pfhd_tg_alert' ) ) {
-		pfhd_tg_alert( $message );
-	} else {
-		error_log( '[PFHD Upload Guard] ' . $message );
+	if ( function_exists( 'pfhd_tg_alert' ) && pfhd_tg_alert( $message ) ) {
+		return true;
 	}
+	error_log( '[PFHD Upload Guard] alert NOT delivered: ' . $message );
+	return false;
 }
 
 function pfhd_ug_dangerous_name( $name ) {
@@ -77,8 +77,9 @@ function pfhd_ug_scan_uploads() {
 		}
 	}
 
-	update_option( PFHD_UG_OPTION, $seen, false );
-	if ( $changed ) {
+	if ( ! $changed ) {
+		update_option( PFHD_UG_OPTION, $seen, false );
+	} else {
 		$shown = array_slice( $changed, 0, 20 );
 		$more  = count( $changed ) - count( $shown );
 		$body  = "Executable-like files detected in uploads:\n- " . implode( "\n- ", $shown );
@@ -86,7 +87,11 @@ function pfhd_ug_scan_uploads() {
 			$body .= "\n... plus {$more} more file(s).";
 		}
 		$body .= "\nAction: web-server rules should prevent execution; investigate and quarantine manually.";
-		pfhd_ug_alert( $body );
+		// Remember the files only once the alert was delivered or queued; otherwise keep the old state
+		// so the next scan reports them again instead of silently treating them as already reported.
+		if ( pfhd_ug_alert( $body ) ) {
+			update_option( PFHD_UG_OPTION, $seen, false );
+		}
 	}
 	if ( $found > 0 ) {
 		error_log( '[PFHD Upload Guard] suspicious files in uploads: ' . $found );

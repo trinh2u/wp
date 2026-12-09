@@ -225,3 +225,32 @@ trạng thái mở quá 15 phút.
 Không commit `/etc/wp-security-kit/config.conf`, token Telegram, state/baseline runtime,
 password SSH hoặc database password vào repository. Repository không chứa domain, IP,
 email, tài khoản hay chi tiết sự cố của bất kỳ site cụ thể nào.
+
+## Thay đổi 12/2026 (sau vụ hack chicucthuy.com / thegioigames.com)
+
+Sự cố cho thấy 3 lỗ hổng của kit; bản này sửa cả ba:
+
+1. **Cảnh báo Telegram bị "câm"**: cron chạy monitor bằng user của site (đúng về an toàn) nhưng
+   `/etc/wp-security-kit/config.conf` là `root 600` → token rỗng → mọi cảnh báo chỉ ghi
+   `Telegram config missing`. Nay PHP **không gửi được thì ghi vào hàng chờ riêng của site**
+   (`/var/lib/wp-security-kit/spool/<sha256(webroot)>`, chỉ user site ghi được) và
+   **`wpsk-tg-relay.py` chạy bằng root mỗi phút** chuyển lên Telegram. Token không bao giờ để site đọc được.
+   Relay chống symlink/hardlink, giới hạn kích thước/số tin, gắn webroot thật vào mỗi tin, chỉ xoá tin khi
+   Telegram đã nhận (gửi hỏng → thử lại phút sau).
+2. **wp-cli chạy bằng root**: `install.sh` cũ tạo cron `--allow-root` → site bị chiếm thì code kẻ tấn công
+   (MU-plugin, `wp-config.php`, `wp-cli.yml` `require:`) chạy bằng root mỗi 5 phút. Nay `run-wp.sh` luôn
+   `runuser` sang user PHP của site (vhost `extUser` của OpenLiteSpeed → chủ `wp-config.php`), không tìm được
+   user thường thì **từ chối chạy**.
+3. **Mất tín hiệu**: Upload Guard / Monitor đánh dấu "đã báo" kể cả khi gửi hỏng. Nay chỉ đánh dấu khi đã
+   gửi hoặc đã vào hàng chờ.
+
+Guard chạy bằng root (cron `/etc/cron.d/wp-security-kit-guards`, chỉ báo phát hiện MỚI, gửi hỏng thì báo lại):
+- `guard-root-file.sh` (15 phút): file lạ ở gốc site, **file PHP lạ ngay trong `wp-content/`**, ảnh giả (quét tăng dần).
+- `guard-user-persistence.sh` (10 phút): crontab lạ, `.profile`/`.bashrc` bị cấy, tiến trình giả tên kernel / chạy từ
+  `/tmp`, binary ELF trong home của user site — kiểu backdoor gsocket mà WordPress không thể tự thấy.
+- `guard-checksum.sh` (mỗi giờ): `wp core verify-checksums` bằng user site.
+- Hai script cũ trước đây chỉ dò `/home/<x>/wp-config.php` nên **không thấy site nào trên CyberPanel**
+  (`/home/<domain>/public_html`) — nay dò giống `install.sh`.
+
+Duyệt baseline sau khi đã xác nhận site sạch: `./approve-baseline.sh <webroot>` (xem) → `--approve`.
+Kiểm tra kênh Telegram: `python3 -I wpsk-tg-relay.py --check`.

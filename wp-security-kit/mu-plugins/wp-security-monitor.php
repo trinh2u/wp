@@ -20,7 +20,8 @@ function wpsk_monitor_alert($code,$message,$severity='warning',$context=array(),
 	if(empty($options['once'])&&time()-$last<HOUR_IN_SECONDS)return false;
 	$host=wp_parse_url(home_url(),PHP_URL_HOST);$text=sprintf("[%s] %s\nSite: %s\nEvent: %s",strtoupper($severity),$message,$host,$code);$tg=array();
 	if(!empty($options['url']))$tg['reply_markup']=array('inline_keyboard'=>array(array(array('text'=>'Xem & xác nhận','url'=>$options['url']))));
-	if(function_exists('pfhd_tg_alert'))pfhd_tg_alert($text,$tg);else error_log('[WP Security Kit] '.$text);
+	$sent=function_exists('pfhd_tg_alert')&&pfhd_tg_alert($text,$tg);
+	if(!$sent){error_log('[WP Security Kit] alert NOT delivered: '.$text);wpsk_monitor_history($code,$message,$severity,$context);return false;}
 	$n[$fp]=time();if(count($n)>200)$n=array_slice($n,-200,null,true);update_option(WPSK_MONITOR_NOTICES,$n,false);wpsk_monitor_history($code,$message,$severity,$context);return true;
 }
 function wpsk_monitor_admins(){
