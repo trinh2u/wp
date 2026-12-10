@@ -23,6 +23,7 @@ lock_wordpress_core() {
   fi
 }
 
+CRON_PATH="PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"  # cron default PATH lacks /usr/sbin (runuser)
 usage() { echo "Usage: sudo $0 [--root=auto|PATH] [--wp-cli=auto|PATH] [--config=PATH] [--dry-run]"; }
 for arg in "$@"; do
   case "$arg" in
@@ -138,7 +139,8 @@ for site in "${SITES[@]}"; do
   wpsk_prepare_spool "$site" "$site_user"
   echo "    Alert spool: $(wpsk_spool_path "$site") (owner $site_user)"
   # run-wp.sh switches to the site user; the monitor never runs as root.
-  echo "$slot-59/5 * * * * root flock -n /run/wp-security-kit-${site_hash:0:16}.lock timeout 240 $KIT_DIR/run-wp.sh --wp-cli=$WP_CLI_BIN $site cron event run pfhd_upload_guard_scan wpsk_security_monitor_scan --due-now >> /var/log/wp-security-kit-cron.log 2>&1" > "/etc/cron.d/$cron_name"
+  echo "$CRON_PATH" > "/etc/cron.d/$cron_name"
+  echo "$slot-59/5 * * * * root flock -n /run/wp-security-kit-${site_hash:0:16}.lock timeout 240 $KIT_DIR/run-wp.sh --wp-cli=$WP_CLI_BIN $site cron event run pfhd_upload_guard_scan wpsk_security_monitor_scan --due-now >> /var/log/wp-security-kit-cron.log 2>&1" >> "/etc/cron.d/$cron_name"
   chmod 644 "/etc/cron.d/$cron_name"
   echo "    Monitor cron: every 5 min as $site_user"
 done
@@ -147,10 +149,12 @@ if (( DRY_RUN )); then
   echo "DRY-RUN: would register /etc/cron.d/wp-security-kit-relay and /etc/cron.d/wp-security-kit-guards"
 else
   cat > /etc/cron.d/wp-security-kit-relay <<CRON
+$CRON_PATH
 # WP Security Kit: deliver alerts queued by the MU-plugins (sites cannot read the bot token)
 * * * * * root timeout 55 python3 -I $KIT_DIR/wpsk-tg-relay.py >> /var/log/wp-security-kit-relay.log 2>&1
 CRON
   cat > /etc/cron.d/wp-security-kit-guards <<CRON
+$CRON_PATH
 # WP Security Kit root guards (report only NEW findings, retry when Telegram fails)
 */15 * * * * root timeout 840 $KIT_DIR/guard-root-file.sh >/dev/null 2>&1
 */10 * * * * root timeout 540 $KIT_DIR/guard-user-persistence.sh >/dev/null 2>&1
@@ -166,7 +170,7 @@ if [[ -x "$KIT_DIR/sync-sites.sh" ]]; then
   elif (( DRY_RUN )); then
     echo "DRY-RUN: would register periodic sync-sites.sh at /etc/cron.d/wp-security-kit-sync"
   else
-    echo "*/15 * * * * root $KIT_DIR/sync-sites.sh $ROOT_DIR >> /var/log/wp-security-kit-sync.log 2>&1" > /etc/cron.d/wp-security-kit-sync
+    printf '%s\n*/15 * * * * root %s/sync-sites.sh %s >> /var/log/wp-security-kit-sync.log 2>&1\n' "$CRON_PATH" "$KIT_DIR" "$ROOT_DIR" > /etc/cron.d/wp-security-kit-sync
     chmod 644 /etc/cron.d/wp-security-kit-sync
     echo "Registered periodic sync-sites.sh (every 15 min) at /etc/cron.d/wp-security-kit-sync"
   fi
